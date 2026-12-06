@@ -1,0 +1,38 @@
+{
+  "name": "unocab",
+  "version": "0.8.0",
+  "description": "An UNO game engine",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/uditkarode/unocab.git"
+  },
+  "bugs": {
+    "url": "https://github.com/uditkarode/unocab/issues"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "bun check",
+    "coverage": "bun test --coverage",
+    "build": "rm -rf dist && bun build ./index.ts --outdir dist --target node --packages external && tsc -p tsconfig.build.json",
+    "play": "bun impls/cli-uno.ts",
+    "autoplay": "bun impls/autoplay.ts",
+    "prepublishOnly": "bun run build"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,9 +1,11 @@
+import { expect } from "bun:test";
 import { Game } from "../game.ts";
-import { Card } from "../types.ts";
-import { XOR } from "../utils.ts";
+import { type UECode, UnocabError } from "../errors.ts";
+import type { Card } from "../types.ts";
+import type { XOR } from "../utils.ts";
 
 export class TestGame<T extends boolean = false> extends Game<T> {
-  private customRandomCards: { cards: Card[]; index: 0 } | undefined;
+  private customRandomCards: { cards: Card[]; index: number } | undefined;
 
   private customRandomCard() {
     if (!this.customRandomCards) return;
@@ -19,20 +21,19 @@ export class TestGame<T extends boolean = false> extends Game<T> {
         shorthandMode?: T;
         stackPlusTwos?: boolean;
         initialSeed?: string | number;
-        noInit?: boolean;
         customRandomCards?: Card[];
       }
     > = {}
   ) {
-    // @ts-expect-error pass it anyway even if we serialise state, no harm in it for tests
-    super({ ...props, noInit: true });
+    const { customRandomCards, ...gameProps } = props;
+    super(gameProps);
 
-    // assign custom random cards (for tests and the like)
-    if (props.customRandomCards) {
-      this.customRandomCards = { cards: props.customRandomCards, index: 0 };
+    if (customRandomCards) {
+      this.customRandomCards = { cards: customRandomCards, index: 0 };
+
+      // deal again, so that the first custom card starts the pile
+      this.init(this.customRandomCard());
     }
-
-    super.init(this.customRandomCard());
   }
 
   protected override deckTopCard() {
@@ -52,6 +53,11 @@ export class TestGame<T extends boolean = false> extends Game<T> {
   }
 }
 
+/** a tuple of `N` player IDs */
+type Players<N extends number, R extends string[] = []> = R["length"] extends N
+  ? R
+  : Players<N, [...R, string]>;
+
 /**
  * the make game function.
  * the first card is the pile top card, and every 7 cards after that are the decks.
@@ -60,14 +66,14 @@ export class TestGame<T extends boolean = false> extends Game<T> {
  */
 export const makeGame =
   (shorthandMode: boolean) =>
-  (
+  <N extends number = 2>(
     customRandomCards: Card[] = [],
-    playerCount = 2,
+    playerCount: N = 2 as N,
     stackPlusTwos = true
-  ): [TestGame<boolean>, ...string[]] => {
-    const players = Array(playerCount)
-      .fill(null)
-      .map(() => crypto.randomUUID());
+  ): [TestGame<boolean>, ...Players<N>] => {
+    const players = Array.from({ length: playerCount }, () =>
+      crypto.randomUUID()
+    );
 
     const game = new TestGame({
       customRandomCards,
@@ -75,21 +81,34 @@ export const makeGame =
       stackPlusTwos,
     });
     game.join(...players);
-    return [game, ...players];
+    return [game, ...players] as [TestGame<boolean>, ...Players<N>];
   };
 
 export type MakeGame = ReturnType<typeof makeGame>;
 
-// the make test suite function
-type testNameFn = (name: string) => string;
-export function mkts(
-  fn: (
-    makeGame: MakeGame,
-    /** transforms the test name to include additional information about the test */
-    tn: testNameFn
-  ) => void
-) {
-  return function (makeGame: MakeGame, suffix: string) {
-    fn(makeGame, (og) => `${og} (${suffix})`);
-  };
+/** draws and passes until the deck is empty, leaving one card on the pile */
+export function drainDeck(game: Game<boolean>) {
+  while (game.state.cache.deck.length) {
+    const player = game.activePlayer();
+    game.draw(player);
+
+    // drawing for a +2 already ends the turn
+    if (game.activePlayer() == player) game.pass(player);
+  }
+}
+
+/** a group of tests that is run once per game mode (full and shorthand) */
+export type Suite = (makeGame: MakeGame) => void;
+
+/** asserts that `fn` throws an {@link UnocabError} whose message contains `message` */
+export function expectUnocabError(fn: () => unknown, message: string) {
+  let error: unknown;
+  try {
+    fn();
+  } catch (e) {
+    error = e;
+  }
+
+  expect(error).toBeInstanceOf(UnocabError);
+  expect((error as UnocabError<UECode>).message).toContain(message);
 }

@@ -1,4 +1,4 @@
-import { z } from "https://deno.land/x/zod@v3.21.4/mod.ts";
+import { z } from "zod";
 
 /*
  * This file exports both Zod types and TS types for everything
@@ -52,7 +52,7 @@ export const card = z.union([
   }),
   z.object({
     type: colorSwitchingScs,
-    color: z.undefined(),
+    color: z.undefined().optional(),
   }),
 ]);
 export type Card = z.infer<typeof card>;
@@ -150,7 +150,7 @@ export type InfoEvent = z.infer<typeof infoEvent>;
 
 // ─── Game Utils ──────────────────────────────────────────────────────────────
 const commonGameState = {
-  // the index gets modulo'd with the player count to get the active player index
+  // seat of the active player in `players`
   index: z.number(),
   initialSeed: z.number(),
   players: playerId.array(),
@@ -168,7 +168,8 @@ const commonGameState = {
     seed: z.number(),
     stackedPlusTwos: z.number(),
     turnStep: z.union([z.literal(1), z.literal(-1)]),
-    ended: z.boolean(),
+    // false while the game is running, holds the loser once it has ended
+    ended: z.union([z.literal(false), z.object({ loser: playerId })]),
     pile: card.array(),
     last3CardPlayOrColorChanges: z.union([card, cardColor]).array(),
   }),
@@ -192,7 +193,7 @@ export const gameState = z.union([fullGameState, shorthandGameState]);
 export type GameState = z.infer<typeof gameState>;
 
 // returned from `processNewEvent` or any of the user-friendly
-// functions like `draw`, `pass`, `play`, `callBluff`, or `switchColor`.
+// functions like `draw`, `pass`, `play`, `callBluff`, or `chooseColor`.
 export type ProcessEventResult =
   | {
       type: "card_played";

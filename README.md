@@ -4,13 +4,11 @@ Unocab is an UNO game engine.
 
 # Installation
 
-### Deno
-```typescript
-import { Game } from "https://deno.land/x/unocab@v0.8.0/mod.ts";
+```sh
+bun add unocab
+# or
+npm install unocab
 ```
-
-### Node
-`npm install unocab`
 
 # Usage
 
@@ -55,7 +53,7 @@ game.draw(p2);
 game.pass(p2);
 
 game.play(p1, { type: "plus-four" });
-game.switchColor(p1, "blue");
+game.chooseColor(p1, "blue");
 
 game.callBluff(p2);
 
@@ -114,7 +112,17 @@ directly be used like `game.processNewEvent(event)`, which acts as an alternativ
 
 # Demo implementations
 
-Please refer to `impls/cli-uno.ts` for a cli-based game with an AI.
-There's also `impls/autoplay.ts`, which is an AI vs AI game.
+Please refer to `impls/cli-uno.ts` for a cli-based game with an AI (`bun run play`).
+There's also `impls/autoplay.ts`, which is an AI vs AI game (`bun run autoplay`).
 
 (AI here naturally means if conditions, ofcourse!)
+
+# Development
+
+```sh
+bun install
+bun test        # run the tests
+bun check       # type check
+bun fmt         # format
+bun run build   # build the npm package into dist/
+```

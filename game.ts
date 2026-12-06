@@ -1,15 +1,15 @@
 import { UECode, UnocabError } from "./errors.ts";
 import {
-  Card,
-  CardColor,
-  CardPlayedEvent,
-  FullGameState,
-  GameEvent,
-  GameState,
-  InfoEvent,
-  PlayerId,
-  ProcessEventResult,
-  ShorthandGameState,
+  type Card,
+  type CardColor,
+  type CardPlayedEvent,
+  type FullGameState,
+  type GameEvent,
+  type GameState,
+  type InfoEvent,
+  type PlayerId,
+  type ProcessEventResult,
+  type ShorthandGameState,
   colorSwitchingScs,
   gameState,
   playerId,
@@ -20,10 +20,11 @@ import {
   MAX_PLAYERS,
   MAX_SHORTHAND_EVENTS,
   MIN_PLAYERS,
-  XOR,
+  type XOR,
   cyrb128,
   exhaustive,
   includes,
+  mod,
 } from "./utils.ts";
 
 export class Game<Shorthand extends boolean = false> {
@@ -33,8 +34,8 @@ export class Game<Shorthand extends boolean = false> {
   protected _state: boolean extends Shorthand
     ? GameState
     : true extends Shorthand
-    ? ShorthandGameState
-    : FullGameState;
+      ? ShorthandGameState
+      : FullGameState;
 
   get state() {
     return structuredClone(this._state) as typeof this._state;
@@ -50,7 +51,6 @@ export class Game<Shorthand extends boolean = false> {
         shorthandMode?: Shorthand;
         stackPlusTwos?: boolean;
         initialSeed?: string | number;
-        noInit?: boolean;
       }
     > = {}
   ) {
@@ -60,15 +60,13 @@ export class Game<Shorthand extends boolean = false> {
       this._state = state;
     } else {
       const initialSeed = (() => {
-        if (props.initialSeed) {
+        if (props.initialSeed !== undefined) {
           return typeof props.initialSeed == "string"
             ? cyrb128(props.initialSeed)
             : props.initialSeed;
         }
 
-        const randomValues = new Uint32Array(1);
-        crypto.getRandomValues(randomValues);
-        return randomValues[0];
+        return crypto.getRandomValues(new Uint32Array(1))[0]!;
       })();
 
       const commonState = {
@@ -108,11 +106,9 @@ export class Game<Shorthand extends boolean = false> {
         this._state = fullGameState;
       }
 
-      if (!props.noInit) {
-        // assign everything that needs random(), since it
-        // cannot be used before _state is assigned.
-        this.init();
-      }
+      // assign everything that needs random(), since it
+      // cannot be used before _state is assigned.
+      this.init();
     }
   }
 
@@ -129,7 +125,7 @@ export class Game<Shorthand extends boolean = false> {
 
     for (let i = toShuffle.length - 1; i > 0; i--) {
       const j = Math.floor(this.random() * (i + 1));
-      [toShuffle[i], toShuffle[j]] = [toShuffle[j], toShuffle[i]];
+      [toShuffle[i], toShuffle[j]] = [toShuffle[j]!, toShuffle[i]!];
     }
 
     this.recordEvent({
@@ -141,11 +137,45 @@ export class Game<Shorthand extends boolean = false> {
     });
   }
 
-  protected nonInfoEvents() {
-    return this.state.events.filter((e) => e.type !== "game_info");
+  /**
+   * The live hand of a player, for internal mutation. Use
+   * {@link Game.handOf} to hand a player's cards to outside code.
+   */
+  protected handRef(playerId: PlayerId): Card[] {
+    const hand = this._state.cache.hands[playerId];
+    if (!hand)
+      throw new UnocabError(
+        UECode.PlayerNotInGame,
+        { playerId },
+        "This player is not in the game"
+      );
+    return hand;
+  }
+
+  /** Seated players who still have cards, in seating order. */
+  protected playersInPlay() {
+    return this._state.players.filter((id) => this.handRef(id).length);
+  }
+
+  /**
+   * Moves the turn by `steps` players in the current direction.
+   * Players who have emptied their hand are not counted.
+   */
+  protected advanceTurn(steps = 1) {
+    const players = this._state.players;
+    for (let step = 0; step < steps; step++) {
+      for (let tries = 0; tries < players.length; tries++) {
+        this._state.index = mod(
+          this._state.index + this._state.cache.turnStep,
+          players.length
+        );
+        if (this.handRef(players[this._state.index]!).length) break;
+      }
+    }
   }
 
   protected init(customDeckTopCard?: Card) {
+    this._state.cache.seed = this._state.initialSeed;
     this._state.cache.deck = structuredClone(DECK);
     this.shuffleDeck();
 
@@ -156,8 +186,7 @@ export class Game<Shorthand extends boolean = false> {
       const index = this._state.cache.deck.findIndex(
         (card) => !includes(colorSwitchingScs.options, card.type)
       );
-      const [ptc] = this._state.cache.deck.splice(index, 1);
-      return ptc;
+      return this._state.cache.deck.splice(index, 1)[0]!;
     })();
 
     const firstCardPlayEvent = {
@@ -169,6 +198,9 @@ export class Game<Shorthand extends boolean = false> {
     this._state.events = [firstCardPlayEvent];
     this._state.cache.pile = [pileTopCard];
     this._state.cache.last3CardPlayOrColorChanges = [pileTopCard];
+
+    // a +2 as the first card makes the first player draw 2, like any other +2
+    this._state.cache.stackedPlusTwos = pileTopCard.type == "plus-two" ? 1 : 0;
   }
 
   protected recordEvent(event: GameEvent | InfoEvent) {
@@ -184,22 +216,18 @@ export class Game<Shorthand extends boolean = false> {
     } else this._state.events.push(event);
   }
 
+  /** Use {@link Game.takeCards}, which makes sure enough cards are left. */
   protected deckTopCard() {
-    // if the deck is empty, shuffle the playing pile and make it the new deck
+    // if the deck is empty, shuffle the playing pile (minus its
+    // top card, which stays in play) and make it the new deck
     if (!this._state.cache.deck.length) {
       const pile = this.getPile();
-      if (!pile.length) {
-        throw new UnocabError(
-          UECode.DeckPileExhausted,
-          undefined,
-          "Both the deck and pile have been exhausted, cannot draw"
-        );
-      }
+      const topCard = pile.pop()!;
 
       this._state.cache.deck = pile;
       this.shuffleDeck();
 
-      this._state.cache.pile = [];
+      this._state.cache.pile = [topCard];
       this.recordEvent({
         type: "game_info",
         info: { type: "pile_to_deck" },
@@ -210,17 +238,80 @@ export class Game<Shorthand extends boolean = false> {
   }
 
   /**
-   * Returns the last two events that don't have the type "game_info".
-   * @param ignoredEvents - the number of non-info events to ignore from
-   * the end. This param is useful, say, when checking during a bluff call,
-   * where you might need to ignore the last 3 events.
+   * Takes `count` cards from the deck. Throws before taking any
+   * card if the deck and pile do not have enough cards together.
    */
-  lastTwoNonInfoEvents(ignoredEvents?: number) {
+  protected takeCards(count: number): Card[] {
+    const { deck, pile } = this._state.cache;
+    // the top card of the pile stays in play when the pile becomes the deck
+    const available = deck.length + Math.max(0, pile.length - 1);
+    if (count > available) {
+      throw new UnocabError(
+        UECode.DeckPileExhausted,
+        undefined,
+        "Both the deck and pile have been exhausted, cannot draw"
+      );
+    }
+
+    return Array.from({ length: count }, () => this.deckTopCard());
+  }
+
+  /**
+   * Whether the active player has to draw 4 or call bluff,
+   * which is the case after a +4 and its color choice.
+   */
+  protected facingPlusFour() {
+    const [lastEvent, secondLastEvent] = this.lastTwoNonInfoEvents();
+    return (
+      lastEvent.type == "choose-color" &&
+      secondLastEvent?.type == "card_played" &&
+      secondLastEvent.card.type == "plus-four"
+    );
+  }
+
+  /**
+   * Ends the game if a player has gone out and only one seated player
+   * still has cards, who then loses. Returns the loser if it ended.
+   */
+  protected endIfDecided() {
+    if (this._state.cache.ended) return;
+
+    const someoneWon = Object.values(this._state.cache.hands).some(
+      (hand) => !hand.length
+    );
+    const [loser, ...othersWithCards] = this.playersInPlay();
+    if (!someoneWon || loser === undefined || othersWithCards.length) return;
+
+    this.recordEvent({
+      type: "game_info",
+      info: {
+        type: "game_ended",
+        loser,
+      },
+    });
+
+    this._state.cache.ended = { loser };
+    return loser;
+  }
+
+  /**
+   * Returns the last two events that don't have the type "game_info",
+   * most recent first.
+   */
+  lastTwoNonInfoEvents() {
+    const found: GameEvent[] = [];
+
+    for (let i = this._state.events.length - 1; i >= 0; i--) {
+      const event = this._state.events[i]!;
+      if (event.type == "game_info") continue;
+
+      found.push(event);
+      if (found.length == 2) break;
+    }
+
     // one game event is always guaranteed to be present, since at the
     // start of the game, the engine always plays a card.
-    return this.nonInfoEvents()
-      .slice(-2 + (ignoredEvents ?? 0), ignoredEvents)
-      .reverse() as [GameEvent] | [GameEvent, GameEvent];
+    return structuredClone(found) as [GameEvent] | [GameEvent, GameEvent];
   }
 
   /**
@@ -245,49 +336,30 @@ export class Game<Shorthand extends boolean = false> {
   }
 
   /**
-   * @param bluffSiteCheck - if set to true, the last 3 events will be ignored.
+   * @param bluffSiteCheck - if set to true, checks whether the card could
+   * have been played instead of the last +4.
    *
    * Check whether the given event is valid at the current
-   * state of the game.
+   * state of the game. Returns `undefined` if it is valid, and
+   * an {@link UnocabError} describing the problem if it is not.
    *
    * ```typescript
    * const game = new Game();
    * game.draw(p1);
    *
-   * // false, since you cannot call bluff after drawing
+   * // UnocabError, since the last card is not a +4
    * game.checkEvent({ type: "bluff_called", by: p1 });
    *
-   * // true, since you can pass after drawing
-   * game.checkEvent({ type: "pass", by: p1 }); // true
+   * // undefined, since you can pass after drawing
+   * game.checkEvent({ type: "pass", by: p1 });
    *
    * game.pass(p1);
    *
-   * // false, since you cannot pass without drawing
-   * game.checkEvent({ type: "draw", by: p2 }); // false
+   * // UnocabError, since you cannot pass without drawing
+   * game.checkEvent({ type: "pass", by: p2 });
    * ```
    */
   checkEvent(event: GameEvent, bluffSiteCheck = false) {
-    if (!bluffSiteCheck) {
-      // if a player leaves before another player calls bluff, this should still work
-      const playerCount = this._state.players.length;
-      if (playerCount < MIN_PLAYERS) {
-        return new UnocabError(
-          UECode.TooFewPlayers,
-          { playerCount },
-          "An active game must have at least two players"
-        );
-      }
-
-      // during a bluff site check, an actual move is not being checked for
-      if (event.by != this.activePlayer()) {
-        return new UnocabError(
-          UECode.NotPlayersTurn,
-          { playerId: event.by },
-          "It is not your turn"
-        );
-      }
-    }
-
     const gameEnded = this.hasEnded();
     if (gameEnded) {
       return new UnocabError(
@@ -297,52 +369,74 @@ export class Game<Shorthand extends boolean = false> {
       );
     }
 
-    // during a bluff site check, we need to not consider
-    // the last 3 events, since those would be the playing
-    // of +4, a color change, and a bluff call. By going
-    // back 3 steps, we reach a point where we check the
-    // event as if the player has not yet played a +4. This
-    // allows us to figure out if the player was bluffing.
-    const [lastEvent, secondLastEvent] = this.lastTwoNonInfoEvents(
-      bluffSiteCheck ? -3 : undefined
-    );
+    const [lastEvent] = this.lastTwoNonInfoEvents();
 
-    // if the last card was a color switching card, enforce color choose
-    if (
-      lastEvent.type == "card_played" &&
-      includes(colorSwitchingScs.options, lastEvent.card.type) &&
-      event.type != "choose-color"
-    ) {
-      return new UnocabError(
-        UECode.MustPickColor,
-        { performedEvent: event },
-        "Must pick color after playing a color switching card"
-      );
-    }
-
-    // if the last card was a +2, enforce draw or play of another +2
-    if (
-      lastEvent.type == "card_played" &&
-      lastEvent.card.type == "plus-two" &&
-      event.type != "draw"
-    ) {
-      const plusTwoPlayed =
-        event.type == "card_played" && event.card.type == "plus-two";
-
-      if (!plusTwoPlayed) {
+    // during a bluff site check, an actual move is not being checked for.
+    // the +4 was a valid play, so only whether the card matches the pile
+    // as it was before the +4 is checked.
+    if (!bluffSiteCheck) {
+      const playerCount = this.playersInPlay().length;
+      if (playerCount < MIN_PLAYERS) {
         return new UnocabError(
-          UECode.MustDrawOrPlusTwo,
-          { performedEvent: event },
-          "Must draw or play another +2 on a +2"
+          UECode.TooFewPlayers,
+          { playerCount },
+          "An active game must have at least two players"
         );
       }
-    }
 
-    if (secondLastEvent) {
+      if (!this._state.players.includes(event.by)) {
+        return new UnocabError(
+          UECode.PlayerNotInGame,
+          { playerId: event.by },
+          "This player is not in the game"
+        );
+      }
+
+      if (event.by != this.activePlayer()) {
+        return new UnocabError(
+          UECode.NotPlayersTurn,
+          { playerId: event.by },
+          "It is not your turn"
+        );
+      }
+
+      // if the last card was a color switching card, enforce color choose.
+      // the turn only moves on from its player if they left before
+      // choosing, and then the color stays open, even if they join again.
+      if (
+        lastEvent.type == "card_played" &&
+        includes(colorSwitchingScs.options, lastEvent.card.type) &&
+        lastEvent.by == this.activePlayer() &&
+        event.type != "choose-color"
+      ) {
+        return new UnocabError(
+          UECode.MustPickColor,
+          { performedEvent: event },
+          "Must pick color after playing a color switching card"
+        );
+      }
+
+      // if the last card was a +2, enforce draw or play of another +2
+      if (
+        lastEvent.type == "card_played" &&
+        lastEvent.card.type == "plus-two" &&
+        event.type != "draw"
+      ) {
+        const plusTwoPlayed =
+          event.type == "card_played" && event.card.type == "plus-two";
+
+        if (!plusTwoPlayed) {
+          return new UnocabError(
+            UECode.MustDrawOrPlusTwo,
+            { performedEvent: event },
+            "Must draw or play another +2 on a +2"
+          );
+        }
+      }
+
       // if the last card was a +4, enforce draw or call bluff
       if (
-        secondLastEvent.type == "card_played" &&
-        secondLastEvent.card.type == "plus-four" &&
+        this.facingPlusFour() &&
         event.type != "draw" &&
         event.type != "bluff_called"
       ) {
@@ -359,7 +453,7 @@ export class Game<Shorthand extends boolean = false> {
 
       if (
         includes(colorSwitchingScs.options, card.type) &&
-        this.handOf(event.by).length == 1
+        this.handRef(event.by).length == 1
       ) {
         return new UnocabError(
           UECode.MustNotPlayLastCardColorChanging,
@@ -371,10 +465,11 @@ export class Game<Shorthand extends boolean = false> {
       // if any of these are/have undefined, they become a non-condition.
       const { expectedColor, expectedType } = this.expectedCard(bluffSiteCheck);
 
-      if (
-        expectedType != card.type &&
-        (card.color ?? expectedColor) != expectedColor
-      ) {
+      const colorMismatch =
+        expectedColor !== undefined &&
+        (card.color ?? expectedColor) != expectedColor;
+
+      if (expectedType != card.type && colorMismatch) {
         let msg = "Must play ";
         if (expectedType) {
           msg += `card of type ${expectedType}`;
@@ -416,12 +511,7 @@ export class Game<Shorthand extends boolean = false> {
           "Cannot pass without drawing"
         );
     } else if (event.type == "bluff_called") {
-      const [, secondLastEvent] = this.lastTwoNonInfoEvents();
-      if (
-        !secondLastEvent ||
-        secondLastEvent.type != "card_played" ||
-        secondLastEvent.card.type != "plus-four"
-      ) {
+      if (!this.facingPlusFour()) {
         return new UnocabError(
           UECode.CannotCallBluff,
           undefined,
@@ -461,6 +551,9 @@ export class Game<Shorthand extends boolean = false> {
    * ```
    */
   processNewEvent(event: GameEvent): ProcessEventResult {
+    // the event is stored, so keep a copy the caller cannot change
+    event = structuredClone(event);
+
     if (!playerId.safeParse(event.by).success) {
       throw new UnocabError(
         UECode.InvalidId,
@@ -469,7 +562,7 @@ export class Game<Shorthand extends boolean = false> {
       );
     }
 
-    const hand = this.handOf(event.by);
+    const hand = this.handRef(event.by);
 
     const err = this.checkEvent(event);
     if (err) throw err;
@@ -488,6 +581,10 @@ export class Game<Shorthand extends boolean = false> {
           "You do not have this card"
         );
       }
+
+      // counted before the card leaves the hand, so a player
+      // going out on this card still counts for a reverse
+      const playersInPlay = this.playersInPlay().length;
 
       // remove the card from the players deck
       hand.splice(cardIndex, 1);
@@ -510,20 +607,20 @@ export class Game<Shorthand extends boolean = false> {
       }
 
       if (!includes(colorSwitchingScs.options, currentCard.type)) {
-        const turnStepMultiplier = (() => {
+        const steps = (() => {
           if (currentCard.type == "skip") {
             return 2;
           } else if (currentCard.type == "reverse") {
-            return this._state.players.length == 2 ? 2 : 1;
+            return playersInPlay == 2 ? 2 : 1;
           }
 
           return 1;
         })();
 
-        this._state.index += this._state.cache.turnStep * turnStepMultiplier;
+        this.advanceTurn(steps);
       }
 
-      if (!this.handOf(event.by).length) {
+      if (!hand.length) {
         // add 'player_won' event if the player's deck is now empty
         this.recordEvent({
           type: "game_info",
@@ -533,26 +630,12 @@ export class Game<Shorthand extends boolean = false> {
           },
         });
 
-        // if there's only one person left with cards, end the game
-        const playersWithCards = Object.entries(this._state.cache.hands)
-          .filter(([, v]) => v.length)
-          .map(([k]) => k);
-
-        if (playersWithCards.length == 1) {
-          this.recordEvent({
-            type: "game_info",
-            info: {
-              type: "game_ended",
-              loser: playersWithCards[0],
-            },
-          });
-
-          this._state.cache.ended = true;
-
+        const loser = this.endIfDecided();
+        if (loser !== undefined) {
           return {
             type: "player_win_game_end",
             won: event.by,
-            lost: playersWithCards[0],
+            lost: loser,
             formatted: `Player ${event.by} won! Game ended.`,
           };
         }
@@ -566,7 +649,7 @@ export class Game<Shorthand extends boolean = false> {
 
       return {
         type: "card_played",
-        card: event.card,
+        card: structuredClone(event.card),
         formatted: `Played a ${event.card.color ? `${event.card.color} ` : ""}${
           event.card.type
         }`,
@@ -575,7 +658,7 @@ export class Game<Shorthand extends boolean = false> {
 
     // ─── Draw Event ──────────────────────────────────────────────
     else if (event.type == "draw") {
-      const [lastEvent, secondLastEvent] = this.lastTwoNonInfoEvents();
+      const [lastEvent] = this.lastTwoNonInfoEvents();
       const toDraw = (() => {
         if (
           lastEvent.type == "card_played" &&
@@ -588,26 +671,17 @@ export class Game<Shorthand extends boolean = false> {
           return stackedPlusTwos * 2;
         }
 
-        if (
-          secondLastEvent &&
-          secondLastEvent.type == "card_played" &&
-          secondLastEvent.card.type == "plus-four"
-        ) {
-          return 4;
-        }
+        if (this.facingPlusFour()) return 4;
 
         return 1;
       })();
 
-      const drawCards = Array(toDraw)
-        .fill(null)
-        .map(() => this.deckTopCard());
-
-      this.handOf(event.by).push(...drawCards);
+      const drawCards = this.takeCards(toDraw);
+      hand.push(...drawCards);
 
       // forfeit the turn after drawing 2/4 cards
       if (toDraw != 1) {
-        this._state.index += this._state.cache.turnStep;
+        this.advanceTurn();
       }
 
       // add this event to the game events
@@ -616,7 +690,7 @@ export class Game<Shorthand extends boolean = false> {
 
       return {
         type: "drawing_cards",
-        cards: drawCards,
+        cards: structuredClone(drawCards),
         count: drawCards.length,
         formatted: `Drawing ${drawCards.length} card(s)`,
       };
@@ -626,7 +700,7 @@ export class Game<Shorthand extends boolean = false> {
     else if (event.type == "pass") {
       // add this event to the game events and increase the turn
       this.recordEvent(event);
-      this._state.index += this._state.cache.turnStep;
+      this.advanceTurn();
       return {
         type: "turn_passed",
         formatted: "Turn passed",
@@ -637,80 +711,56 @@ export class Game<Shorthand extends boolean = false> {
     else if (event.type == "bluff_called") {
       // this cast is safe, because it has already been checked for
       // in the checkEvent() function above.
-      const [, secondLastEvent] = this.lastTwoNonInfoEvents() as [
+      const [, plusFourEvent] = this.lastTwoNonInfoEvents() as [
         GameEvent,
-        CardPlayedEvent
+        CardPlayedEvent,
       ];
 
-      const lastPlayerId = secondLastEvent!.by;
-      const lastPlayerHand = this.handOf(lastPlayerId)!;
+      const lastPlayerId = plusFourEvent.by;
+      const lastPlayerHand = this.handRef(lastPlayerId);
+
+      // the +4 player bluffed if they could have played another card
+      const bluffed = lastPlayerHand
+        .filter((c) => !includes(colorSwitchingScs.options, c.type))
+        .some(
+          (c) =>
+            // if the return value is not an error, it's a valid play
+            !this.checkEvent(
+              {
+                type: "card_played",
+                card: c,
+                by: ENGINE_ID,
+              },
+              true
+            )
+        );
+
+      // bluff call succeeded: 4 cards to the last player.
+      // bluff call failed: 6 cards to the current player.
+      const penalisedHand = bluffed ? lastPlayerHand : hand;
+      penalisedHand.push(...this.takeCards(bluffed ? 4 : 6));
 
       // add this event to the game events and increase the step
       this.recordEvent(event);
-      this._state.index += this._state.cache.turnStep;
+      this.advanceTurn();
 
-      if (
-        lastPlayerHand
-          .filter((c) => !includes(colorSwitchingScs.options, c.type))
-          .some(
-            (c) =>
-              // if the return value is not an error, it's a valid play
-              !this.checkEvent(
-                {
-                  type: "card_played",
-                  card: c,
-                  by: ENGINE_ID,
-                },
-                true
-              )
-          )
-      ) {
-        // bluff call succeeded, give 4 cards to last player
-        lastPlayerHand.push(
-          ...Array(4)
-            .fill(null)
-            .map(() => this.deckTopCard())
-        );
+      const info = {
+        type: bluffed ? "bluff_call_succeeded" : "bluff_call_failed",
+        by: event.by,
+        of: lastPlayerId,
+      } as const;
 
-        const info = {
-          type: "bluff_call_succeeded" as const,
-          by: event.by,
-          of: lastPlayerId,
-        };
+      this.recordEvent({
+        type: "game_info",
+        info,
+      });
 
-        this.recordEvent({
-          type: "game_info",
-          info,
-        });
-
-        return {
-          ...info,
-          formatted: "Bluff called! giving 4 cards to the previous player.",
-        } as const;
-      } else {
-        // bluff call failed, give 6 cards to current player
-        this.handOf(event.by).push(
-          ...Array(6)
-            .fill(null)
-            .map(() => this.deckTopCard())
-        );
-
-        const info = {
-          type: "bluff_call_failed" as const,
-          by: event.by,
-          of: lastPlayerId,
-        };
-
-        this.recordEvent({
-          type: "game_info",
-          info,
-        });
-
-        return {
-          ...info,
-          formatted: "Bluff call failed! Giving 6 cards to current player",
-        } as const;
-      }
+      return {
+        ...info,
+        formatted: bluffed
+          ? "Bluff called! giving 4 cards to the previous player."
+          : "Bluff call failed! Giving 6 cards to current player",
+      };
     }
 
     // ─── Choose Color Event ──────────────────────────────
@@ -722,7 +772,7 @@ export class Game<Shorthand extends boolean = false> {
 
       // add this event to the game events and increase the turn
       this.recordEvent(event);
-      this._state.index += this._state.cache.turnStep;
+      this.advanceTurn();
 
       return {
         type: "color_changed",
@@ -737,7 +787,9 @@ export class Game<Shorthand extends boolean = false> {
   // ─── Gameplay Functions ──────────────────────────────────────────────
 
   /**
-   * Have player(s) denoted by an ID join the game.
+   * Have player(s) denoted by an ID join the game. New players are
+   * dealt 7 cards, while a player who left and joins again gets
+   * their old hand back.
    *
    * ```typescript
    * const game = new Game();
@@ -748,7 +800,7 @@ export class Game<Shorthand extends boolean = false> {
    */
   join(...playerIds: PlayerId[]) {
     const playerCount = this._state.players.length;
-    if (playerCount == MAX_PLAYERS) {
+    if (playerCount + playerIds.length > MAX_PLAYERS) {
       throw new UnocabError(
         UECode.TooManyPlayers,
         { playerCount },
@@ -756,6 +808,7 @@ export class Game<Shorthand extends boolean = false> {
       );
     }
 
+    const seated = new Set(this._state.players);
     playerIds.forEach((id) => {
       if (id == ENGINE_ID || !playerId.safeParse(id).success) {
         throw new UnocabError(
@@ -764,15 +817,24 @@ export class Game<Shorthand extends boolean = false> {
           `${id} is an invalid id`
         );
       }
+
+      if (seated.has(id)) {
+        throw new UnocabError(
+          UECode.PlayerAlreadyInGame,
+          { playerId: id },
+          "This player is already in the game"
+        );
+      }
+
+      seated.add(id);
     });
 
-    playerIds.forEach((playerId) => {
-      const hand = Array(7)
-        .fill(null)
-        .map(() => this.deckTopCard());
+    const newPlayers = playerIds.filter((id) => !this._state.cache.hands[id]);
+    const dealtCards = this.takeCards(7 * newPlayers.length);
 
+    playerIds.forEach((playerId) => {
       this._state.players.push(playerId);
-      this._state.cache.hands[playerId] = hand;
+      this._state.cache.hands[playerId] ??= dealtCards.splice(0, 7);
 
       this.recordEvent({
         type: "game_info",
@@ -785,7 +847,11 @@ export class Game<Shorthand extends boolean = false> {
   }
 
   /**
-   * Have player(s) denoted by an ID join the game.
+   * Have player(s) denoted by an ID leave the game. Their hand is
+   * kept aside and given back if they join again. If the active
+   * player leaves, the turn moves on to the next player. If a player
+   * has already gone out and only one seated player is left with
+   * cards, the game ends with that player as the loser.
    *
    * ```typescript
    * const game = new Game();
@@ -798,7 +864,8 @@ export class Game<Shorthand extends boolean = false> {
    */
   leave(...playerIds: PlayerId[]) {
     playerIds.forEach((playerId) => {
-      if (!this._state.players.find((id) => id == playerId)) {
+      const seat = this._state.players.indexOf(playerId);
+      if (seat < 0) {
         throw new UnocabError(
           UECode.PlayerNotInGame,
           { playerId },
@@ -806,7 +873,11 @@ export class Game<Shorthand extends boolean = false> {
         );
       }
 
-      this._state.players = this._state.players.filter((id) => id != playerId);
+      if (this.activePlayer() == playerId) this.advanceTurn();
+      const nextActive = this.activePlayer();
+
+      this._state.players.splice(seat, 1);
+      this._state.index = Math.max(0, this._state.players.indexOf(nextActive));
 
       this.recordEvent({
         type: "game_info",
@@ -815,6 +886,8 @@ export class Game<Shorthand extends boolean = false> {
           id: playerId,
         },
       });
+
+      this.endIfDecided();
     });
   }
 
@@ -853,7 +926,7 @@ export class Game<Shorthand extends boolean = false> {
   }
 
   /**
-   * Have a player denoted by an ID draw a card. Throws
+   * Have a player denoted by an ID pass their turn. Throws
    * an {@link UnocabError} in case it's invalid to pass.
    *
    * ```typescript
@@ -877,7 +950,7 @@ export class Game<Shorthand extends boolean = false> {
    * ```typescript
    * const game = new Game();
    * game.play(p1, { type: "plus-four" });
-   * game.switchColor(p1, "red");
+   * game.chooseColor(p1, "red");
    * game.callBluff(p2);
    * ```
    */
@@ -896,7 +969,7 @@ export class Game<Shorthand extends boolean = false> {
    * ```typescript
    * const game = new Game();
    * game.play(p1, { type: "plus-four" });
-   * game.switchColor(p1, "red");
+   * game.chooseColor(p1, "red");
    * ```
    */
   chooseColor(by: PlayerId, color: CardColor) {
@@ -908,19 +981,12 @@ export class Game<Shorthand extends boolean = false> {
   }
 
   /**
-   * Fetches the hand of a player denoted by an ID.
-   * Throws an {@link UnocabError} if the player is
-   * not present in the game.
+   * Fetches a copy of the hand of a player denoted by an ID.
+   * Throws an {@link UnocabError} if the player has never
+   * joined the game.
    */
   handOf(playerId: PlayerId): Card[] {
-    const hand = this._state.cache.hands[playerId];
-    if (!hand)
-      throw new UnocabError(
-        UECode.PlayerNotInGame,
-        { playerId },
-        "This player is not in the game"
-      );
-    return hand;
+    return structuredClone(this.handRef(playerId));
   }
 
   // ─── Util Functions ──────────────────────────────────────────────────
@@ -967,8 +1033,8 @@ export class Game<Shorthand extends boolean = false> {
    */
   eventsOfType<T extends GameState["events"][number]["type"]>(type: T) {
     type FilteredType = Extract<GameState["events"][number], { type: T }>;
-    return this._state.events.filter(
-      (event) => event.type == type
+    return structuredClone(
+      this._state.events.filter((event) => event.type == type)
     ) as FilteredType[];
   }
 
@@ -987,12 +1053,8 @@ export class Game<Shorthand extends boolean = false> {
    * ```
    */
   activePlayer(): PlayerId {
-    const validPlayers = Object.entries(this._state.cache.hands)
-      .filter(([, v]) => v)
-      .map(([k]) => k);
-
-    const index = Math.abs(this._state.index % validPlayers.length);
-    return validPlayers[index];
+    const players = this._state.players;
+    return players[mod(this._state.index, players.length)]!;
   }
 
   /**
@@ -1000,15 +1062,8 @@ export class Game<Shorthand extends boolean = false> {
    * object containing the player ID of the losing player.
    */
   hasEnded() {
-    if (this._state.cache.ended) {
-      const loser = Object.entries(this._state.cache.hands).find(
-        ([, v]) => v.length
-      )![0];
-
-      return { loser };
-    }
-
-    return false;
+    const ended = this._state.cache.ended;
+    return ended ? { loser: ended.loser } : false;
   }
 
   /**
@@ -1073,12 +1128,22 @@ export class Game<Shorthand extends boolean = false> {
    * ```
    */
   jumpToEventIndex(index: number) {
-    if (this._state.shorthandMode)
-      throw new Error("Cannot jump to index in shorthand mode");
+    if (this._state.shorthandMode) {
+      throw new UnocabError(
+        UECode.CannotJumpInShorthandMode,
+        undefined,
+        "Cannot jump to index in shorthand mode"
+      );
+    }
 
     const length = this._state.events.length;
-    if (index < -length || index >= length)
-      throw new Error("Invalid event index");
+    if (index < -length || index >= length) {
+      throw new UnocabError(
+        UECode.InvalidEventIndex,
+        { index },
+        "Invalid event index"
+      );
+    }
 
     if (index < 0) {
       index = this._state.events.length + index;
@@ -1086,11 +1151,15 @@ export class Game<Shorthand extends boolean = false> {
 
     const remainingEvents = this._state.events.splice(index + 1);
 
-    const cg = new Game({ initialSeed: this._state.initialSeed });
+    const cg = new Game({
+      initialSeed: this._state.initialSeed,
+      stackPlusTwos: this._state.stackPlusTwos,
+    });
     for (const event of this.state.events) {
+      // joins and leaves are replayed. the other info events,
+      // like game_ended, are recreated by replaying the moves.
       if (event.type == "game_info") {
         const info = event.info;
-        if (info.type == "game_ended") break;
         if (info.type == "player_joined") cg.join(info.id);
         if (info.type == "player_left") cg.leave(info.id);
         continue;
@@ -1106,15 +1175,15 @@ export class Game<Shorthand extends boolean = false> {
 
   /**
    * Get a set of {@link GameEvent} that are valid in the current state of
-   * the game. For example, after a draw, only a pass is a valid move, so
-   * this function will return that. The returned events can also be directly
-   * passed to {@link Game.processNewEvent}.
+   * the game. For example, after playing a +4, choosing a color is the only
+   * valid move, so this function will return just that. The returned events
+   * can also be directly passed to {@link Game.processNewEvent}.
    *
    * ```typescript
    * const game = new Game();
-   * game.draw(p1);
-   * assertEquals(game.validEvents(), [
-   *  { type: "pass", by: p1 }
+   * game.play(p1, { type: "plus-four" });
+   * assertEquals(game.validEvents(p1), [
+   *  { type: "choose-color", by: p1, color: "red" }
    * ]);
    * ```
    */

@@ -1,8 +1,8 @@
-import { Card, GameEvent, PlayerId } from "./types.ts";
+import type { Card, GameEvent, PlayerId } from "./types.ts";
 
 /// Unocab Error Code
 /// Acts as an identifier for a `UnocabError`
-export const enum UECode {
+export enum UECode {
   GameEnded,
   MustPickColor,
   MustNotPlayLastCardColorChanging,
@@ -20,19 +20,26 @@ export const enum UECode {
   PlayerNotInGame,
   PlayerDoesntHaveCard,
   DeckPileExhausted,
+  PlayerAlreadyInGame,
+  CannotJumpInShorthandMode,
+  InvalidEventIndex,
 }
 
 /// Unocab Error Data
 /// Provides additional information about an UnocabError with a specific `UECode`
-export interface UEData
-  extends Record<UECode, Record<string, unknown> | undefined> {
+export interface UEData extends Record<
+  UECode,
+  Record<string, unknown> | undefined
+> {
   [UECode.CannotCallBluff]: undefined;
   [UECode.MustNotDrawTwice]: undefined;
   [UECode.DeckPileExhausted]: undefined;
   [UECode.CannotSwitchColors]: undefined;
+  [UECode.CannotJumpInShorthandMode]: undefined;
 
   [UECode.TooFewPlayers]: { playerCount: number };
   [UECode.TooManyPlayers]: { playerCount: number };
+  [UECode.InvalidEventIndex]: { index: number };
 
   [UECode.MustPickColor]: { performedEvent: GameEvent };
   [UECode.MustDrawOrPlusTwo]: { performedEvent: GameEvent };
@@ -43,6 +50,7 @@ export interface UEData
   [UECode.GameEnded]: { loser: PlayerId };
   [UECode.NotPlayersTurn]: { playerId: PlayerId };
   [UECode.PlayerNotInGame]: { playerId: PlayerId };
+  [UECode.PlayerAlreadyInGame]: { playerId: PlayerId };
 
   [UECode.PlayerDoesntHaveCard]: { playerId: PlayerId; card: Card };
 
@@ -56,7 +64,11 @@ export interface UEData
 }
 
 export class UnocabError<T extends UECode> extends Error {
-  constructor(public code: T, public data: UEData[T], message: string) {
+  constructor(
+    public code: T,
+    public data: UEData[T],
+    message: string
+  ) {
     super(message);
   }
 }

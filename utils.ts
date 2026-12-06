@@ -1,41 +1,40 @@
 import {
-  Card,
-  PlayerId,
+  type Card,
+  type PlayerId,
   cardColor,
   colorSwitchingScs,
   nonColorSwitchingScs,
   regularCards,
 } from "./types.ts";
 
-// 36 chars by default to match uuid length
+// the player ID of the engine, which plays the first card of the pile
 export const ENGINE_ID = "ENGINE" satisfies PlayerId;
 
-// we need at least 5 events, since 3 events are taken
-// up for +4, choose color, and call bluff, and the 4th
-// last event is hence needed to check for bluff. The fifth
-// last card is kept just in case it's needed for checkEvent.
+// the most events kept in shorthand mode. checking
+// a move only needs the last two of them.
 export const MAX_SHORTHAND_EVENTS = 5;
 
 // the minimum and maximum number of players in a game
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 10;
 
-const [zero, ...nonZeroRegularTypes] = regularCards.options;
+const nonZeroRegularTypes = regularCards.options.filter((t) => t != "zero");
 const twoCardTypes = [...nonZeroRegularTypes, ...nonColorSwitchingScs.options];
 export const DECK = [
   // one zero of each color
-  ...cardColor.options.map<Card>((color) => ({
-    type: zero satisfies "zero",
-    color,
-  })),
+  ...cardColor.options.map<Card>((color) => ({ type: "zero", color })),
 
   // two of one-nine, plus-two, reverse, and skip of each color
   ...cardColor.options.flatMap<Card>((color) =>
-    twoCardTypes.flatMap((type) => Array(2).fill({ type, color }))
+    twoCardTypes.flatMap((type) =>
+      Array.from({ length: 2 }, () => ({ type, color }))
+    )
   ),
 
   // four of each of the color switching special cards
-  ...colorSwitchingScs.options.flatMap<Card>((type) => Array(4).fill({ type })),
+  ...colorSwitchingScs.options.flatMap<Card>((type) =>
+    Array.from({ length: 4 }, () => ({ type }))
+  ),
 ] satisfies Card[];
 
 // stackoverflow.com/questions/521295/seeding-the-random-number-generator-in-javascript
@@ -67,8 +66,12 @@ export function includes<T>(arr: T[], v: unknown): v is T {
 
 export function exhaustive(_: never) {}
 
+// modulo that stays non-negative for negative dividends
+export function mod(n: number, m: number) {
+  return ((n % m) + m) % m;
+}
+
 type Without<T, U> = { [P in Exclude<keyof T, keyof U>]?: never };
-// deno-lint-ignore ban-types
 export type XOR<T, U> = T | U extends object
   ? (Without<T, U> & U) | (Without<U, T> & T)
   : T | U;

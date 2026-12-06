@@ -1,26 +1,23 @@
-import * as colors from "https://deno.land/std@0.191.0/fmt/colors.ts";
+import { randomInt } from "node:crypto";
+import { type InspectColor, styleText } from "node:util";
 import {
-  Card,
-  CardColor,
-  CardPlayedEvent,
+  type Card,
+  type CardColor,
+  type CardPlayedEvent,
   colorSwitchingScs,
 } from "../types.ts";
 import { Game } from "../game.ts";
-import { randomInt } from "node:crypto";
 import { UnocabError } from "../errors.ts";
 import { includes } from "../utils.ts";
 
 export function randomFrom<T>(arr: T[] | readonly T[]): T {
-  return arr[randomInt(0, arr.length)];
+  return arr[randomInt(0, arr.length)]!;
 }
 
 const aiOneId = crypto.randomUUID();
 const aiTwoId = crypto.randomUUID();
 
-const disableSleep =
-  (await Deno.permissions.query({ name: "env" })).state == "granted"
-    ? Deno.env.get("DS") == "1"
-    : false;
+const disableSleep = Bun.env.DS == "1";
 
 async function main() {
   console.clear();
@@ -31,7 +28,7 @@ async function main() {
   const firstCard = lastCardPlay(game).card;
   const firstCardColor = firstCard.color ?? "white";
 
-  linedLog(`First card: ${colors[firstCardColor](firstCard.type)}`);
+  linedLog(`First card: ${styleText(firstCardColor, firstCard.type)}`);
   let turn = 1;
 
   while (true) {
@@ -40,17 +37,20 @@ async function main() {
       if (gameEnded) {
         console.log("Game ended!");
         console.log(`${gameEnded.loser == aiOneId ? "AI 2" : "AI 1"} won!`);
-        Deno.exit(0);
+        process.exit(0);
       }
 
       console.log(
-        `${colors.bold("turn")}: ${turn} | ${colors.bold("AI 1 card count")}: ${
-          game.handOf(aiOneId).length
-        } | ${colors.bold("AI 2 card count")}: ${
-          game.handOf(aiTwoId).length
-        } | ${colors.bold("deck card count")}: ${
-          game.state.cache.deck.length
-        }\n`
+        `${styleText("bold", "turn")}: ${turn} | ${styleText(
+          "bold",
+          "AI 1 card count"
+        )}: ${game.handOf(aiOneId).length} | ${styleText(
+          "bold",
+          "AI 2 card count"
+        )}: ${game.handOf(aiTwoId).length} | ${styleText(
+          "bold",
+          "deck card count"
+        )}: ${game.state.cache.deck.length}\n`
       );
 
       const apId = game.activePlayer();
@@ -58,18 +58,18 @@ async function main() {
 
       if (apId == aiOneId) {
         !disableSleep &&
-          (await sleep(randomFrom([250, 300, 180, 220]) + offset));
+          (await Bun.sleep(randomFrom([250, 300, 180, 220]) + offset));
         aiTurn(game, apId, game.handOf(apId));
       } else {
         !disableSleep &&
-          (await sleep(randomFrom([250, 300, 180, 220]) + offset));
+          (await Bun.sleep(randomFrom([250, 300, 180, 220]) + offset));
         aiTurn(game, apId, game.handOf(apId));
       }
 
       turn++;
     } catch (e) {
       if (e instanceof UnocabError) {
-        console.log(`\n${colors.red("ERR")} ${e.message}`);
+        console.log(`\n${styleText("red", "ERR")} ${e.message}`);
       } else throw e;
     }
   }
@@ -108,7 +108,7 @@ function aiTurn(
     const plusTwoCard = deck.find((c) => c.type == "plus-two");
     if (plusTwoCard) {
       linedLog(
-        `${aiName} played ${colors[plusTwoCard.color!](plusTwoCard.type)}`,
+        `${aiName} played ${styleText(plusTwoCard.color!, plusTwoCard.type)}`,
         isAiOne
       );
       game.play(playerId, plusTwoCard);
@@ -139,14 +139,17 @@ function aiTurn(
 
     if (colorSwitchingCard) {
       // get the color we have the most cards of
-      const cardsOfColor = deck.reduce((acc, curr) => {
-        const color = curr.color;
-        if (color) {
-          acc[color] ||= 0;
-          acc[color]++;
-        }
-        return acc;
-      }, {} as Record<CardColor, number>);
+      const cardsOfColor = deck.reduce(
+        (acc, curr) => {
+          const color = curr.color;
+          if (color) {
+            acc[color] ||= 0;
+            acc[color]++;
+          }
+          return acc;
+        },
+        {} as Record<CardColor, number>
+      );
 
       const switchColor = (Object.entries(cardsOfColor).sort(
         ([, a], [, b]) => b - a
@@ -189,7 +192,8 @@ function aiTurn(
     }
   } else {
     linedLog(
-      `${aiName} played ${colors[cardToPlay.color ?? "white"](
+      `${aiName} played ${styleText(
+        cardToPlay.color ?? "white",
         cardToPlay.type
       )}`,
       isAiOne
@@ -202,25 +206,21 @@ main();
 
 // ─── Util Functions ──────────────────────────────────────────────────────────
 function linedLog(v: string, isAiOne?: boolean) {
-  const fn: keyof typeof colors =
-    isAiOne == undefined ? "bgBlack" : isAiOne ? "bgRed" : "bgBrightBlack";
+  const style: InspectColor =
+    isAiOne == undefined ? "bgBlack" : isAiOne ? "bgRed" : "bgGray";
 
   console.log(
-    colors[fn]("───────────────────────────────────────────────────────")
+    styleText(style, "───────────────────────────────────────────────────────")
   );
   console.log(v);
   console.log(
-    colors[fn]("───────────────────────────────────────────────────────")
+    styleText(style, "───────────────────────────────────────────────────────")
   );
   console.log("");
 }
 
-function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
 function lastCardPlay(game: Game<true>) {
-  return game.state.events
-    .reverse()
-    .find((e) => e.type == "card_played")! as CardPlayedEvent;
+  return game.state.events.findLast(
+    (e): e is CardPlayedEvent => e.type == "card_played"
+  )!;
 }
